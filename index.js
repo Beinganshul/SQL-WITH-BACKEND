@@ -26,6 +26,16 @@ const connection = mysql.createConnection({
   password: process.env.DB_PASS || '',
 });
 
+// Validate DB connection on startup for clearer errors
+connection.connect((err) => {
+  if (err) {
+    console.error("Failed to connect to MySQL:", err.message);
+    console.error("Check your DB env vars (DB_HOST, DB_USER, DB_PASS, DB_NAME) and that MySQL is reachable.");
+  } else {
+    console.log("Connected to MySQL at", process.env.DB_HOST || 'localhost');
+  }
+});
+
 
 let getRandomUser = ()=> {
   return [
@@ -187,15 +197,48 @@ app.get("/users/new", (req, res) => {
 
 
 app.post("/users", (req, res) => {
-  let { username, email, password } = req.body;
+  console.log("Incoming /users payload:", req.body);
+  let { username, email, password, confirmPassword } = req.body;
 
-  // generate a random id (you can also let DB auto-generate if id is AUTO_INCREMENT)
-  let id = faker.string.uuid();  
+  // basic validation
+  if (!username || !email || !password) {
+    return res.status(400).send("Missing required fields");
+  }
+  if (confirmPassword !== undefined && password !== confirmPassword) {
+    return res.status(400).send("Passwords do not match");
+  }
 
-  let q = "INSERT INTO users (id, username, email, password) VALUES (?, ?, ?, ?)";
-  connection.query(q, [id, username, email, password], (err, result) => {
-    if (err) return res.send("Error adding user");
-    res.redirect("/user"); // go back to list of users
+  // normalize inputs
+  username = String(username).trim();
+  email = String(email).trim();
+  password = String(password);
+
+  // enforce schema length limits (schema: VARCHAR(50) for id, username, email, password)
+  if (username.length > 50) {
+    return res.status(400).send("Username must be 50 characters or fewer");
+  }
+  if (email.length > 50) {
+    return res.status(400).send("Email must be 50 characters or fewer");
+  }
+  if (password.length > 50) {
+    return res.status(400).send("Password must be 50 characters or fewer");
+  }
+
+  // Use MySQL to generate UUID to avoid runtime issues with faker
+  let q = "INSERT INTO users (id, username, email, password) VALUES (UUID(), ?, ?, ?)";
+  connection.query(q, [username, email, password], (err, result) => {
+    if (err) {
+      console.error("Add user failed:", err);
+      if (err.code === "ER_DUP_ENTRY") {
+        return res.status(400).send("Username already exists");
+      }
+      if (err.code === "ER_DATA_TOO_LONG") {
+        return res.status(400).send("One or more fields are too long for the database schema");
+      }
+      // Include error details to help debug locally
+      return res.status(500).send(`Error adding user: ${err.code || "UNKNOWN"} - ${err.sqlMessage || err.message}`);
+    }
+    res.redirect("/user");
   });
 });
 
